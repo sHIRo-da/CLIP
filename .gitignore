@@ -1,0 +1,8 @@
+.vscode/
+__pycache__/
+data/images/
+data/thumbs/
+data/index/
+*.index
+*.npy
+*.jsonl

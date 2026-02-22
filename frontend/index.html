@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CLIP 多模态检索系统</title>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+      body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
+      .search-gradient { background: linear-gradient(135deg, #6366f1 0%, #a855f7 100%); }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="text/babel">
+      const { useState, useEffect } = React;
+
+      function App() {
+        const [apiBase, setApiBase] = useState("http://127.0.0.1:8000");
+        const [activeTab, setActiveTab] = useState("search");
+        const [searchMode, setSearchMode] = useState("text");
+        
+        const [queryText, setQueryText] = useState("");
+        const [queryFile, setQueryFile] = useState(null);
+        
+        const [loading, setLoading] = useState(false);
+        const [results, setResults] = useState([]);
+        const [jobStatus, setJobStatus] = useState(null); // 索引任务状态
+
+        // --- 1. 搜索逻辑 (适配后端 JSON 接口) ---
+        async function handleSearch() {
+          setLoading(true);
+          try {
+            let resp;
+            if (searchMode === "text") {
+              // 文本搜索：发送 JSON
+              resp = await fetch(`${apiBase}/api/search/text`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ query: queryText, top_k: 15 })
+              });
+            } else {
+              // 图片搜索：发送 FormData
+              const fd = new FormData();
+              fd.append("file", queryFile);
+              resp = await fetch(`${apiBase}/api/search/image`, { method: "POST", body: fd });
+            }
+            const data = await resp.json();
+            setResults(data.results || []);
+          } catch (e) { alert("搜索失败: " + e.message); }
+          finally { setLoading(false); }
+        }
+
+        // --- 2. 索引入库逻辑 (分两步：上传 + 构建) ---
+        async function handleIndexFlow(e) {
+          const files = e.target.files;
+          if (!files.length) return;
+
+          setLoading(true);
+          try {
+            // 第一步：上传文件
+            const fd = new FormData();
+            Array.from(files).forEach(f => fd.append("files", f));
+            const upResp = await fetch(`${apiBase}/api/dataset/upload`, { method: "POST", body: fd });
+            const upData = await upResp.json();
+            alert(`上传成功: 增加 ${upData.added}, 跳过 ${upData.skipped}`);
+
+            // 第二步：触发构建索引
+            const buildResp = await fetch(`${apiBase}/api/index/build`, { method: "POST" });
+            const { job_id } = await buildResp.json();
+            pollJobStatus(job_id); // 开始轮询
+          } catch (e) { alert("操作失败: " + e.message); setLoading(false); }
+        }
+
+        // --- 3. 任务轮询 (适配后台任务) ---
+        function pollJobStatus(jobId) {
+          const timer = setInterval(async () => {
+            try {
+              const resp = await fetch(`${apiBase}/api/index/status?job_id=${jobId}`);
+              const status = await resp.json();
+              setJobStatus(status);
+              
+              if (status.state === "done" || status.state === "error") {
+                clearInterval(timer);
+                setLoading(false);
+                if(status.state === "done") alert("索引构建完成！");
+                if(status.state === "error") alert("构建失败: " + status.message);
+              }
+            } catch (e) { clearInterval(timer); setLoading(false); }
+          }, 2000);
+        }
+
+        return (
+          <div className="min-h-screen">
+            <header className="bg-white border-b px-8 py-4 flex justify-between items-center sticky top-0 z-10 shadow-sm">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 search-gradient rounded-xl flex items-center justify-center text-white shadow-lg">
+                  <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
+                </div>
+                <h1 className="text-xl font-bold text-gray-800">CLIP 语义检索</h1>
+              </div>
+              <div className="flex bg-gray-100 p-1 rounded-lg">
+                <button onClick={() => setActiveTab('search')} className={`px-4 py-1.5 rounded-md text-sm transition-all ${activeTab === 'search' ? 'bg-white shadow-sm text-indigo-600' : 'text-gray-500'}`}>语义检索</button>
+                <button onClick={() => setActiveTab('index')} className={`px-4 py-1.5 rounded-md text-sm transition-all ${activeTab === 'index' ? 'bg-white shadow-sm text-indigo-600' : 'text-gray-500'}`}>库管理</button>
+              </div>
+            </header>
+
+            <main className="max-w-7xl mx-auto p-8">
+              {activeTab === 'search' ? (
+                <div className="space-y-8">
+                  <section className="bg-white rounded-2xl p-6 shadow-sm border">
+                    <div className="flex gap-6 mb-6 border-b">
+                      <button onClick={() => setSearchMode('text')} className={`pb-2 px-1 border-b-2 transition-all ${searchMode === 'text' ? 'border-indigo-500 text-indigo-600 font-bold' : 'border-transparent text-gray-400'}`}>文字搜图</button>
+                      <button onClick={() => setSearchMode('image')} className={`pb-2 px-1 border-b-2 transition-all ${searchMode === 'image' ? 'border-indigo-500 text-indigo-600 font-bold' : 'border-transparent text-gray-400'}`}>以图搜图</button>
+                    </div>
+
+                    <div className="flex flex-col md:flex-row gap-4">
+                      {searchMode === 'text' ? (
+                        <input type="text" className="flex-1 px-4 py-3 rounded-xl border focus:ring-2 focus:ring-indigo-500 outline-none text-lg" placeholder="输入关键词，例如：'a photo of dogs'..." value={queryText} onChange={(e) => setQueryText(e.target.value)} />
+                      ) : (
+                        <input type="file" className="flex-1 text-sm file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:bg-indigo-50 file:text-indigo-700" onChange={(e) => setQueryFile(e.target.files[0])} />
+                      )}
+                      <button onClick={handleSearch} disabled={loading} className="search-gradient text-white px-10 py-3 rounded-xl font-bold hover:opacity-90 disabled:opacity-50 transition-all">
+                        {loading ? "搜索中..." : "搜索"}
+                      </button>
+                    </div>
+                  </section>
+
+                  <section>
+                    <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4">
+                      {results.map((res, i) => (
+                        <div key={i} className="group relative bg-white rounded-lg overflow-hidden border shadow-sm hover:shadow-md transition-all">
+                          {/* 注意这里拼接后端静态资源路径 */}
+                          <img src={`${apiBase}${res.thumb_url}`} className="w-full aspect-square object-cover" />
+                          <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-2">
+                             <span className="text-white text-[10px] bg-indigo-600 px-1.5 py-0.5 rounded">相似度: {res.score?.toFixed(3)}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                </div>
+              ) : (
+                <div className="max-w-xl mx-auto bg-white rounded-2xl p-8 border shadow-sm">
+                  <h2 className="text-xl font-bold mb-4">图片入库与索引更新</h2>
+                  <div className="space-y-6">
+                    <div className="p-8 border-2 border-dashed border-gray-200 rounded-xl text-center">
+                      <input type="file" multiple webkitdirectory="true" onChange={handleIndexFlow} className="hidden" id="folder-up" disabled={loading} />
+                      <label htmlFor="folder-up" className="cursor-pointer inline-block bg-indigo-50 text-indigo-600 px-6 py-2 rounded-lg font-medium hover:bg-indigo-100 transition-colors">
+                        {loading ? "处理中..." : "选择文件夹导入并更新索引"}
+                      </label>
+                      <p className="mt-2 text-xs text-gray-400">选择包含图片的文件夹，系统会自动完成上传、特征提取和 FAISS 索引构建</p>
+                    </div>
+                    
+                    {jobStatus && (
+                      <div className="bg-gray-50 p-4 rounded-lg border">
+                        <div className="flex justify-between text-sm mb-2">
+                          <span className="font-medium text-gray-700">任务状态: {jobStatus.status}</span>
+                          <span className="text-indigo-600 font-bold">{jobStatus.progress}%</span>
+                        </div>
+                        <div className="w-full bg-gray-200 h-2 rounded-full overflow-hidden">
+                          <div className="bg-indigo-500 h-full transition-all duration-500" style={{width: `${jobStatus.progress}%`}}></div>
+                        </div>
+                        <p className="mt-2 text-xs text-gray-500">{jobStatus.message}</p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </main>
+          </div>
+        );
+      }
+
+      ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+    </script>
+  </body>
+</html>
